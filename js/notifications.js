@@ -19,9 +19,11 @@ try {
   }
 } catch (_) {}
 
-export async function notify(title, body, tag) {
+export async function notify(title, body, tag, extra = {}) {
   if (!notifOn()) return;
   if (document.visibilityState === 'visible' && document.hasFocus()) return;
+  const targetUrl = (extra && extra.url) || location.href;
+  const actionLabel = (extra && extra.actionLabel) || 'Open app';
   const opts = {
     body,
     tag: tag || 'gh-uploader',
@@ -30,7 +32,7 @@ export async function notify(title, body, tag) {
     badge: 'assets/images/badge-96.png',
     vibrate: [140, 70, 140],
     timestamp: Date.now(),
-    data: { url: location.href }
+    data: { url: targetUrl }
   };
   try {
     let reg = swReg;
@@ -41,7 +43,7 @@ export async function notify(title, body, tag) {
       ]);
     }
     if (reg && reg.showNotification) {
-      await reg.showNotification(title, { ...opts, actions: [{ action: 'open', title: 'Open app' }] });
+      await reg.showNotification(title, { ...opts, actions: [{ action: 'open', title: actionLabel }] });
       return;
     }
   } catch (_) {}

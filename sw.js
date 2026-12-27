@@ -21,7 +21,17 @@ self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('notificationclick', e => {
   e.notification.close();
   const url = (e.notification.data && e.notification.data.url) || self.registration.scope;
+  const isExternal = (() => {
+    try { return new URL(url, self.registration.scope).origin !== new URL(self.registration.scope).origin; }
+    catch (_) { return false; }
+  })();
   e.waitUntil((async () => {
+    if (isExternal && self.clients.openWindow) {
+      try {
+        await self.clients.openWindow(url);
+        return;
+      } catch (_) {}
+    }
     const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     all.sort((a, b) => (b.visibilityState === 'visible') - (a.visibilityState === 'visible'));
     for (const client of all) {

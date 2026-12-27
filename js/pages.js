@@ -2,9 +2,10 @@
    GITHUB PAGES PUBLISHER (Publish, Live Build Process, Logs & Copy Link)
    ========================================================================== */
 import { API, state } from './state.js';
-import { $, ICON, put, fmtDur, stepDur } from './utils.js';
+import { $, ICON, put, fmtDur, stepDur, wSet, wClear } from './utils.js';
 import { ghFetch } from './api.js';
 import { toast, confirmBox } from './ui.js';
+import { notify } from './notifications.js';
 
 let pagesEnabled = false;
 let pagesLiveUrl = '';
@@ -20,9 +21,66 @@ let pActionsJobs = [];
 const pLogCache = new Map();
 let pBuildCollapsed = false;
 
+const PAGES_NOTIFY_KEY = 'ghUploaderPagesNotified';
+const watchedPageKeys = new Set();
+const notifiedPageKeys = new Set();
+let awaitNewDeployAfterPublish = false;
+let prePublishKey = '';
+let awaitDeployRetries = 0;
+
+try {
+  const saved = JSON.parse(sessionStorage.getItem(PAGES_NOTIFY_KEY) || '[]');
+  if (Array.isArray(saved)) saved.forEach(k => notifiedPageKeys.add(String(k)));
+} catch (_) {}
+
+function markPageNotified(key) {
+  if (!key) return;
+  notifiedPageKeys.add(key);
+  try {
+    sessionStorage.setItem(PAGES_NOTIFY_KEY, JSON.stringify([...notifiedPageKeys].slice(-60)));
+  } catch (_) {}
+}
+
+function currentDeployKey() {
+  if (pActionsRun && pActionsRun.id) return `run:${pActionsRun.id}`;
+  if (pBuildData && (pBuildData.commit || pBuildData.created_at)) {
+    return `build:${pBuildData.commit || ''}:${pBuildData.created_at || ''}`;
+  }
+  return '';
+}
+
+function handlePagesPublishOutcome(outcome, liveUrl, detail = '') {
+  const repoName = state.repo || pagesRepoKey || 'your site';
+  if (outcome === 'published') {
+    const url = liveUrl || pagesLiveUrl || defaultPagesUrl(state.username, state.repo);
+    if (url) setPagesUrl(url);
+    toast(
+      `Website published! ${repoName} is live.`,
+      'ok',
+      url ? { action: { label: 'Open Site', fn: () => window.open(url, '_blank', 'noopener,noreferrer') } } : undefined
+    );
+    notify(
+      'Website Published!',
+      url ? `${repoName} is now live at ${url}` : `${repoName} has been published on GitHub Pages.`,
+      `pages-live-${repoName}`,
+      url ? { url, actionLabel: 'Open site' } : undefined
+    );
+  } else {
+    const reason = detail ? ` ${detail}` : '';
+    toast(`GitHub Pages publish failed for ${repoName}.${reason}`, 'warn');
+    notify(
+      'Website Publish Failed',
+      `GitHub Pages build failed for ${repoName}.${reason}`,
+      `pages-fail-${repoName}`
+    );
+  }
+}
+
 function stopPagesTimers() {
-  clearTimeout(pBuildPoll);
-  pBuildPoll = 0;
+  if (pBuildPoll) {
+    wClear(pBuildPoll);
+    pBuildPoll = 0;
+  }
   clearInterval(pBuildTick);
   pBuildTick = 0;
 }
@@ -242,11 +300,53 @@ async function loadPagesBuildDetails(repoBase) {
     (pActionsRun && pActionsRun.status !== 'completed') ||
     (pBuildData && (pBuildData.status === 'building' || pBuildData.status === 'queued'));
 
+  const depKey = currentDeployKey();
+  const isSuccess =
+    (pActionsRun && pActionsRun.status === 'completed' && pActionsRun.conclusion === 'success') ||
+    (!pActionsRun && pBuildData && pBuildData.status === 'built');
+  const isFailed =
+    (pActionsRun && pActionsRun.status === 'completed' && pActionsRun.conclusion !== 'success' && pActionsRun.conclusion !== 'cancelled') ||
+    (!pActionsRun && pBuildData && pBuildData.status === 'errored');
+
+  if (isBuilding && depKey) {
+    watchedPageKeys.add(depKey);
+    awaitNewDeployAfterPublish = false;
+    prePublishKey = '';
+    awaitDeployRetries = 0;
+  } else if (awaitNewDeployAfterPublish && depKey && depKey !== prePublishKey) {
+    watchedPageKeys.add(depKey);
+    awaitNewDeployAfterPublish = false;
+    prePublishKey = '';
+    awaitDeployRetries = 0;
+  }
+
+  if (depKey && watchedPageKeys.has(depKey) && !notifiedPageKeys.has(depKey)) {
+    if (isSuccess) {
+      markPageNotified(depKey);
+      handlePagesPublishOutcome('published', pagesLiveUrl);
+    } else if (isFailed) {
+      markPageNotified(depKey);
+      const errMsg = (pBuildData && pBuildData.error && pBuildData.error.message) || '';
+      handlePagesPublishOutcome('failed', pagesLiveUrl, errMsg);
+    }
+  }
+
   stopPagesTimers();
-  if (isBuilding) {
-    pBuildTick = setInterval(updatePagesLiveTimers, 1000);
-    pBuildPoll = setTimeout(() => {
-      if (!$('viewPages').classList.contains('hidden')) refreshPagesStatus();
+  if (awaitNewDeployAfterPublish && !isBuilding) {
+    awaitDeployRetries++;
+    if (awaitDeployRetries > 20) {
+      awaitNewDeployAfterPublish = false;
+      prePublishKey = '';
+      awaitDeployRetries = 0;
+    }
+  }
+  if (isBuilding || awaitNewDeployAfterPublish) {
+    if (isBuilding) pBuildTick = setInterval(updatePagesLiveTimers, 1000);
+    // Web Worker timer keeps checking even when switching tabs until publish completes
+    pBuildPoll = wSet(() => {
+      if (state.connected && state.token && state.username && state.repo) {
+        refreshPagesStatus();
+      }
     }, 3000);
   }
 }
@@ -339,6 +439,9 @@ export async function refreshPagesStatus(opts = {}) {
     await loadPagesBuildDetails(repoBase);
   } catch (e) {
     pagesEnabled = false;
+    awaitNewDeployAfterPublish = false;
+    prePublishKey = '';
+    awaitDeployRetries = 0;
     stopPagesTimers();
     $('btnPagesUnpublish').classList.add('hidden');
     if ($('pagesBuildBox')) $('pagesBuildBox').classList.add('hidden');
@@ -449,6 +552,7 @@ async function publishPages() {
   const branch = $('pagesBranch').value || state.branch || 'main';
   const path = $('pagesFolder').value || '/';
 
+  prePublishKey = currentDeployKey();
   pagesBusy = true;
   const btn = $('btnPagesPublish');
   btn.disabled = true;
@@ -495,7 +599,13 @@ async function publishPages() {
   }
 
   if (ok) {
-    setTimeout(() => { if (!$('viewPages').classList.contains('hidden')) refreshPagesStatus(); }, 1500);
+    awaitNewDeployAfterPublish = true;
+    awaitDeployRetries = 0;
+    wSet(() => {
+      if (state.connected && state.token && state.username && state.repo) {
+        refreshPagesStatus();
+      }
+    }, 1800);
   }
 }
 
@@ -562,6 +672,17 @@ export function initPages({ openConnect } = {}) {
   });
   $('btnPagesDownloadLog').addEventListener('click', downloadPagesLog);
   window.addEventListener('gh:repo-changed', () => {
+    const nextKey = (state.connected && state.username && state.repo) ? `${state.username}/${state.repo}` : '';
+    if (nextKey !== pagesRepoKey) {
+      stopPagesTimers();
+      awaitNewDeployAfterPublish = false;
+      prePublishKey = '';
+      if (!nextKey) {
+        pagesRepoKey = '';
+        pagesEnabled = false;
+        setPagesUrl('');
+      }
+    }
     if (!$('viewPages').classList.contains('hidden')) refreshPagesStatus();
   });
 }

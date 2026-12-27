@@ -189,12 +189,12 @@ input[type=checkbox] { color-scheme: dark; accent-color: #5eead4; }
   flex: 0 0 auto;
   pointer-events: none;
 }
-.tg {
+.tguides .tg {
   position: relative;
   width: 18px;
   flex: 0 0 18px;
 }
-.tg.line::before {
+.tguides .tg.line::before {
   content: "";
   position: absolute;
   left: 8px;
@@ -204,7 +204,7 @@ input[type=checkbox] { color-scheme: dark; accent-color: #5eead4; }
   background: rgba(94, 234, 212, .26);
   border-radius: 1px;
 }
-.tg.branch::before {
+.tguides .tg.branch::before {
   content: "";
   position: absolute;
   left: 8px;
@@ -214,10 +214,10 @@ input[type=checkbox] { color-scheme: dark; accent-color: #5eead4; }
   background: rgba(94, 234, 212, .32);
   border-radius: 1px;
 }
-.tg.branch.last::before {
+.tguides .tg.branch.last::before {
   bottom: 50%;
 }
-.tg.branch::after {
+.tguides .tg.branch::after {
   content: "";
   position: absolute;
   left: 8px;
@@ -228,7 +228,7 @@ input[type=checkbox] { color-scheme: dark; accent-color: #5eead4; }
   background: rgba(94, 234, 212, .32);
   border-radius: 1px;
 }
-.tg.branch.last::after {
+.tguides .tg.branch.last::after {
   border-bottom-left-radius: 4px;
 }
 
